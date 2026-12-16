@@ -104,7 +104,6 @@
   .cal button.today { outline: 2px solid var(--muted); }
   .cal button:disabled { opacity: .25; }
   .cal button .n { position: absolute; right: 4px; bottom: 2px; font-size: 9px; opacity: .85; }
-  .settings-row { display: flex; align-items: center; justify-content: space-between; padding: 14px 0; border-bottom: 1px solid var(--line); }
   .seg { display: flex; background: var(--card2); border-radius: 10px; padding: 3px; }
   .seg button { padding: 6px 12px; border-radius: 8px; font-size: 14px; }
   .seg button.on { background: var(--line); font-weight: 700; }
@@ -195,9 +194,6 @@
     <span style="width:60px"></span><h2>設定</h2><button class="txt-btn" data-close>完了</button>
   </div>
   <div class="sheet-body">
-    <div class="settings-row"><span>週の始まり</span>
-      <div class="seg" id="segWeek"><button data-v="1">月曜</button><button data-v="0">日曜</button></div>
-    </div>
     <button class="btn" id="btnExport">データを書き出す（バックアップ）</button>
     <button class="btn" id="btnImport">バックアップから読み込む</button>
     <input type="file" id="fileImport" accept="application/json,.json" hidden>
@@ -221,9 +217,9 @@ let state = load();
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY));
-    if (s && Array.isArray(s.habits)) { s.settings = Object.assign({ weekStart: 1 }, s.settings); return s; }
+    if (s && Array.isArray(s.habits)) return s;
   } catch (e) {}
-  return { version: 1, habits: [], settings: { weekStart: 1 } };
+  return { version: 1, habits: [] };
 }
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { toast('保存できませんでした'); }
@@ -236,19 +232,62 @@ const parseKey = k => { const [y, m, d] = k.split('-').map(Number); return new D
 const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 const dayDiff = (a, b) => Math.round((b - a) / 864e5);
-const weekStartOf = d => addDays(d, -((d.getDay() - state.settings.weekStart + 7) % 7));
+const weekStartOf = d => addDays(d, -((d.getDay() + 6) % 7)); // 週は月曜始まり
 
 // ---------- 計算 ----------
-const UNITS = {
-  '回': { steps: [1], step: 1, target: 1, tstep: 1 },
-  '分': { steps: [5, 10, 15, 30, 60], step: 15, target: 30, tstep: 5 },
-  '時間': { steps: [0.25, 0.5, 1, 2], step: 0.5, target: 1, tstep: 0.5 },
-};
-const unitOf = h => h.unit || '回';
-const stepOf = h => h.step || 1;
-const isQty = h => unitOf(h) !== '回';
 const round2 = v => Math.round(v * 100) / 100;
 const num = v => String(round2(v));
+
+// ---------- 単位 ----------
+// 単位ごとの違いはすべてここにまとめてある。新しい単位を足すときは UNITS に1行足すだけでよい。
+//   accumulate … true: 押すたびに足し続ける（分・時間）／ false: 目標に達した後に押すと0に戻る（回数）
+//   steps/step … 1タップで足す量の選択肢と初期値
+//   target/tstep … 1日の目標の初期値と、−/＋ボタンで動く幅
+//   perMin … 分に直したときの大きさ。分⇔時間のように両方に値があれば、単位を変えたとき記録を換算する
+const UNITS = {
+  '回':   { accumulate: false, steps: [1],                 step: 1,   target: 1,  tstep: 1,   perMin: null },
+  '分':   { accumulate: true,  steps: [5, 10, 15, 30, 60], step: 15,  target: 30, tstep: 5,   perMin: 1 },
+  '時間': { accumulate: true,  steps: [0.25, 0.5, 1, 2],   step: 0.5, target: 1,  tstep: 0.5, perMin: 60 },
+};
+const unitOf = h => (UNITS[h.unit] ? h.unit : '回');
+const stepOf = h => h.step || UNITS[unitOf(h)].step;
+
+const Unit = {
+  // チェックボタンを押したあとの量
+  next(h, c) { return UNITS[unitOf(h)].accumulate ? round2(c + stepOf(h)) : (c >= h.target ? 0 : c + 1); },
+  // ボタンに途中経過（リングと数字）を出すか。目標1回の習慣は ✓ だけ
+  showsProgress(h) { return UNITS[unitOf(h)].accumulate || h.target > 1; },
+  // 未達成のときのボタン内の文字
+  buttonLabel(h, c) {
+    if (!UNITS[unitOf(h)].accumulate) return `${num(c)}/${num(h.target)}`;
+    return c > 0 ? num(c) : '+' + num(stepOf(h)); // 分・時間は今の量だけ（目標は説明行に出す）
+  },
+  // カードの説明行に出す今日の量（回数の習慣は出さない）
+  todayText(h, c) { return UNITS[unitOf(h)].accumulate ? `今日 ${num(c)}/${num(h.target)}${unitOf(h)}` : ''; },
+  // 押したときの通知（達成したとき以外）。空文字なら出さない
+  tapMessage(h, n) { return UNITS[unitOf(h)].accumulate ? `+${num(stepOf(h))}${unitOf(h)}（今日 ${num(n)}${unitOf(h)}）` : ''; },
+  // 詳細カレンダーで日付をタップしたときの新しい量。null なら変更しない
+  editDay(h, k) {
+    const c = cnt(h, k);
+    if (!UNITS[unitOf(h)].accumulate) return (c + 1) % (h.target + 1);
+    const [, m, d] = k.split('-').map(Number);
+    const v = prompt(`${m}月${d}日の記録（${unitOf(h)}）`, num(c));
+    if (v === null) return null;
+    const n = parseFloat(v.replace(/[^\d.]/g, ''));
+    return n > 0 ? round2(n) : 0;
+  },
+  // 単位を from から to に変えるときの換算倍率。換算できない組み合わせは null
+  factor(from, to) {
+    const a = UNITS[from].perMin, b = UNITS[to].perMin;
+    return a && b ? a / b : null;
+  },
+  // 編集画面の説明文
+  hint(unit, step) {
+    return UNITS[unit].accumulate
+      ? `チェックボタンを押すたびに${num(step)}${unit}ずつ加算されます。過去の日の記録は、詳細画面で日付をタップすると数値で入力できます。目標の数字をタップすると直接入力できます。`
+      : '2回以上にすると、チェックボタンを押すたびに1回ずつ加算されます。';
+  },
+};
 const cnt = (h, k) => h.log[k] || 0;
 const isDone = (h, k) => cnt(h, k) >= h.target;
 function stats(h) {
@@ -299,14 +338,14 @@ function render() {
     }
     const parts = [];
     if (s.cur > 0) parts.push(`🔥 ${s.cur}日連続`);
-    if (isQty(h)) parts.push(`今日 ${num(c)}/${num(h.target)}${unitOf(h)}`);
+    const todayText = Unit.todayText(h, c);
+    if (todayText) parts.push(todayText);
     if (h.desc) parts.push(esc(h.desc));
     const sub = parts.join('・') || '今日から始めよう';
-    const multi = isQty(h) || h.target > 1;
-    const label = isQty(h) ? num(c) : `${num(c)}/${num(h.target)}`; // 分・時間はボタン内は今の量だけ（目標は下の行に表示）
+    const multi = Unit.showsProgress(h);
+    const label = Unit.buttonLabel(h, c);
     const checkInner = multi && !done
-      ? (c > 0 ? `<span class="in small" style="color:${h.color}">${label}</span>`
-               : `<span class="small">${isQty(h) ? '+' + num(stepOf(h)) : label}</span>`) : '✓';
+      ? (c > 0 ? `<span class="in small" style="color:${h.color}">${label}</span>` : `<span class="small">${label}</span>`) : '✓';
     const ring = multi && !done && c > 0
       ? `background:conic-gradient(${h.color} ${c / h.target * 360}deg, ${h.color}26 0)` : '';
     card.innerHTML = `
@@ -324,12 +363,12 @@ function render() {
 function tapToday(h) {
   const k = keyOf(today());
   const c = cnt(h, k);
-  const next = isQty(h) ? round2(c + stepOf(h)) : (c >= h.target ? 0 : c + 1);
+  const next = Unit.next(h, c);
   setCount(h, k, next);
   save(); render();
   const undo = () => { setCount(h, k, c); save(); render(); };
   if (c < h.target && next >= h.target) toast(`${h.emoji} 達成！`, undo);
-  else if (isQty(h)) toast(`+${num(stepOf(h))}${unitOf(h)}（今日 ${num(next)}${unitOf(h)}）`, undo);
+  else if (Unit.tapMessage(h, next)) toast(Unit.tapMessage(h, next), undo);
 }
 function setCount(h, k, n) { if (n > 0) h.log[k] = n; else delete h.log[k]; }
 
@@ -352,11 +391,9 @@ function syncEdit() {
   $('#colorChips').innerHTML = COLORS.map(c => `<button class="chip-c ${c === draft.color ? 'on' : ''}" data-c="${c}" style="background:${c}" aria-label="色"></button>`).join('');
   $('#tVal').textContent = num(draft.target) + draft.unit;
   document.querySelectorAll('#segUnit button').forEach(b => b.classList.toggle('on', b.dataset.u === draft.unit));
-  $('#stepBox').hidden = draft.unit === '回';
+  $('#stepBox').hidden = !UNITS[draft.unit].accumulate;
   $('#segStep').innerHTML = UNITS[draft.unit].steps.map(v => `<button data-s="${v}" class="${v === draft.step ? 'on' : ''}">+${num(v)}${draft.unit}</button>`).join('');
-  $('#tHint').textContent = draft.unit === '回'
-    ? '2回以上にすると、チェックボタンを押すたびに1回ずつ加算されます。'
-    : `チェックボタンを押すたびに${num(draft.step)}${draft.unit}ずつ加算されます。過去の日の記録は、詳細画面で日付をタップすると数値で入力できます。目標の数字をタップすると直接入力できます。`;
+  $('#tHint').textContent = Unit.hint(draft.unit, draft.step);
   $('#pvEmoji').textContent = draft.emoji; $('#pvEmoji').style.background = draft.color + '26';
   $('#pvName').textContent = draft.name || '名前'; $('#pvDesc').textContent = draft.desc;
 }
@@ -375,9 +412,8 @@ $('#tVal').addEventListener('click', () => {
 $('#segUnit').addEventListener('click', e => {
   const b = e.target.closest('[data-u]'); if (!b || b.dataset.u === draft.unit) return;
   const u = b.dataset.u;
-  if (draft.unit === '分' && u === '時間') draft.target = round2(draft.target / 60);
-  else if (draft.unit === '時間' && u === '分') draft.target = round2(draft.target * 60);
-  else draft.target = UNITS[u].target;
+  const f = Unit.factor(draft.unit, u);
+  draft.target = f ? round2(draft.target * f) : UNITS[u].target;
   if (!(draft.target > 0)) draft.target = UNITS[u].target;
   draft.unit = u; draft.step = UNITS[u].step; syncEdit();
 });
@@ -388,9 +424,9 @@ $('#btnSave').addEventListener('click', () => {
   if (!name) { toast('名前を入力してください'); $('#fName').focus(); return; }
   if (editing) {
     const h = state.habits.find(x => x.id === editing);
-    // 分⇔時間の切り替えは過去の記録も換算する
-    const f = unitOf(h) === '分' && draft.unit === '時間' ? 1 / 60 : unitOf(h) === '時間' && draft.unit === '分' ? 60 : 1;
-    if (f !== 1) for (const k in h.log) h.log[k] = round2(h.log[k] * f);
+    // 分⇔時間のように換算できる単位の切り替えは、過去の記録も換算する
+    const f = Unit.factor(unitOf(h), draft.unit);
+    if (f && f !== 1) for (const k in h.log) h.log[k] = round2(h.log[k] * f);
     Object.assign(h, { name, desc: draft.desc.trim(), emoji: draft.emoji, color: draft.color, target: draft.target, unit: draft.unit, step: draft.step });
   } else {
     state.habits.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, desc: draft.desc.trim(),
@@ -435,9 +471,8 @@ function renderDetail() {
   // 月カレンダー
   $('#mLabel').textContent = `${month.getFullYear()}年${month.getMonth() + 1}月`;
   $('#mNext').disabled = month.getFullYear() === t.getFullYear() && month.getMonth() === t.getMonth();
-  const ws = state.settings.weekStart;
-  let html = [0, 1, 2, 3, 4, 5, 6].map(i => `<div class="wd">${WD[(i + ws) % 7]}</div>`).join('');
-  const lead = (month.getDay() - ws + 7) % 7;
+  let html = [1, 2, 3, 4, 5, 6, 0].map(i => `<div class="wd">${WD[i]}</div>`).join('');
+  const lead = (month.getDay() + 6) % 7;
   for (let i = 0; i < lead; i++) html += '<span></span>';
   const days = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
   for (let d = 1; d <= days; d++) {
@@ -445,20 +480,16 @@ function renderDetail() {
     const future = dt > t;
     const r = Math.min(1, c / h.target);
     const style = c ? `background:color-mix(in srgb, ${h.color} ${Math.round(35 + 65 * r)}%, #22262f);color:${r >= 1 ? '#0b0d10' : 'inherit'}` : '';
-    html += `<button data-k="${k}" class="${k === keyOf(t) ? 'today' : ''}" ${future ? 'disabled' : ''} style="${style}">${d}${(isQty(h) || h.target > 1) && c ? `<span class="n">${num(c)}</span>` : ''}</button>`;
+    html += `<button data-k="${k}" class="${k === keyOf(t) ? 'today' : ''}" ${future ? 'disabled' : ''} style="${style}">${d}${Unit.showsProgress(h) && c ? `<span class="n">${num(c)}</span>` : ''}</button>`;
   }
   $('#dCal').innerHTML = html;
 }
 $('#dCal').addEventListener('click', e => {
   const b = e.target.closest('button[data-k]'); if (!b) return;
   const h = state.habits.find(x => x.id === detailId);
-  const k = b.dataset.k;
-  if (isQty(h)) {
-    const [, m, d] = k.split('-').map(Number);
-    const v = prompt(`${m}月${d}日の記録（${unitOf(h)}）`, num(cnt(h, k))); if (v === null) return;
-    const n = parseFloat(v.replace(/[^\d.]/g, ''));
-    setCount(h, k, n > 0 ? round2(n) : 0);
-  } else setCount(h, k, (cnt(h, k) + 1) % (h.target + 1));
+  const n = Unit.editDay(h, b.dataset.k);
+  if (n === null) return;
+  setCount(h, b.dataset.k, n);
   save(); renderDetail(); render();
 });
 $('#mPrev').addEventListener('click', () => { month = new Date(month.getFullYear(), month.getMonth() - 1, 1); renderDetail(); });
@@ -466,14 +497,7 @@ $('#mNext').addEventListener('click', () => { month = new Date(month.getFullYear
 $('#btnEdit').addEventListener('click', () => openEdit(detailId));
 
 // ---------- 設定 ----------
-function syncSettings() {
-  document.querySelectorAll('#segWeek button').forEach(b => b.classList.toggle('on', +b.dataset.v === state.settings.weekStart));
-}
-$('#btnSettings').addEventListener('click', () => { syncSettings(); openDlg('#dlgSettings'); });
-$('#segWeek').addEventListener('click', e => {
-  const b = e.target.closest('button'); if (!b) return;
-  state.settings.weekStart = +b.dataset.v; save(); syncSettings(); render();
-});
+$('#btnSettings').addEventListener('click', () => openDlg('#dlgSettings'));
 $('#btnExport').addEventListener('click', async () => {
   const name = `habits-${keyOf(today())}.json`;
   const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
@@ -492,13 +516,12 @@ $('#fileImport').addEventListener('change', async e => {
     if (!s || !Array.isArray(s.habits)) throw 0;
     if (!confirm(`${s.habits.length}件の習慣を読み込みます。\n今のデータは置き換えられます。よろしいですか？`)) return;
     s.habits.forEach(h => { h.log = h.log || {}; h.target = h.target || 1; });
-    s.settings = Object.assign({ weekStart: 1 }, s.settings);
-    state = s; save(); render(); syncSettings(); toast('読み込みました');
+    state = s; save(); render(); toast('読み込みました');
   } catch (err) { toast('ファイルを読み込めませんでした'); }
 });
 $('#btnWipe').addEventListener('click', () => {
   if (!confirm('すべての習慣と記録を削除します。元に戻せません。よろしいですか？')) return;
-  state = { version: 1, habits: [], settings: state.settings }; save(); render(); $('#dlgSettings').close();
+  state = { version: 1, habits: [] }; save(); render(); $('#dlgSettings').close();
 });
 
 // ---------- 共通 ----------

@@ -111,6 +111,13 @@
   .toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%);
     background: #2c313c; padding: 10px 16px; border-radius: 12px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 99; }
   .toast.show { opacity: 1; }
+  .toast { white-space: nowrap; max-width: calc(100vw - 32px); }
+  .sheet-body .seg button.on { background: var(--accent); color: #05290f; }
+  .toast.has-undo { pointer-events: auto; display: flex; align-items: center; gap: 12px; }
+  .toast .undo { color: var(--accent); font-weight: 700; padding: 2px 0; }
+  .sheet-body .seg { display: inline-flex; flex-wrap: wrap; }
+  .sheet-body .seg button { padding: 8px 14px; }
+  .stepper output { cursor: pointer; }
 </style>
 </head>
 <body>
@@ -148,11 +155,14 @@
     <input class="input" id="fEmoji" maxlength="4" placeholder="好きな絵文字を入力" style="margin-top:8px">
     <label class="f">色</label>
     <div class="chips" id="colorChips"></div>
-    <label class="f">1日の目標回数</label>
+    <label class="f">単位</label>
+    <div class="seg" id="segUnit"><button data-u="回">回数</button><button data-u="分">分</button><button data-u="時間">時間</button></div>
+    <div id="stepBox"><label class="f">1タップで加算する量</label><div class="seg" id="segStep"></div></div>
+    <label class="f">1日の目標</label>
     <div class="stepper">
       <button id="tMinus" aria-label="減らす">−</button><output id="tVal">1</output><button id="tPlus" aria-label="増やす">＋</button>
     </div>
-    <div class="hint">2回以上にすると、チェックボタンを押すたびに1回ずつ加算されます。</div>
+    <div class="hint" id="tHint"></div>
     <div id="editExtra">
       <button class="btn" id="btnUp">↑ 上へ移動</button>
       <button class="btn" id="btnDown">↓ 下へ移動</button>
@@ -229,6 +239,16 @@ const dayDiff = (a, b) => Math.round((b - a) / 864e5);
 const weekStartOf = d => addDays(d, -((d.getDay() - state.settings.weekStart + 7) % 7));
 
 // ---------- 計算 ----------
+const UNITS = {
+  '回': { steps: [1], step: 1, target: 1, tstep: 1 },
+  '分': { steps: [5, 10, 15, 30, 60], step: 15, target: 30, tstep: 5 },
+  '時間': { steps: [0.25, 0.5, 1, 2], step: 0.5, target: 1, tstep: 0.5 },
+};
+const unitOf = h => h.unit || '回';
+const stepOf = h => h.step || 1;
+const isQty = h => unitOf(h) !== '回';
+const round2 = v => Math.round(v * 100) / 100;
+const num = v => String(round2(v));
 const cnt = (h, k) => h.log[k] || 0;
 const isDone = (h, k) => cnt(h, k) >= h.target;
 function stats(h) {
@@ -277,10 +297,17 @@ function render() {
       const d = addDays(start, i);
       cells += d > t ? '<i style="visibility:hidden"></i>' : `<i style="${shade(h, keyOf(d))}"></i>`;
     }
-    const sub = s.cur > 0 ? `🔥 ${s.cur}日連続${h.desc ? '・' + esc(h.desc) : ''}` : esc(h.desc || '今日から始めよう');
-    const checkInner = h.target > 1 && !done
-      ? (c > 0 ? `<span class="in small" style="color:${h.color}">${c}/${h.target}</span>` : `<span class="small">${c}/${h.target}</span>`) : '✓';
-    const ring = h.target > 1 && !done && c > 0
+    const parts = [];
+    if (s.cur > 0) parts.push(`🔥 ${s.cur}日連続`);
+    if (isQty(h)) parts.push(`今日 ${num(c)}/${num(h.target)}${unitOf(h)}`);
+    if (h.desc) parts.push(esc(h.desc));
+    const sub = parts.join('・') || '今日から始めよう';
+    const multi = isQty(h) || h.target > 1;
+    const label = isQty(h) ? num(c) : `${num(c)}/${num(h.target)}`; // 分・時間はボタン内は今の量だけ（目標は下の行に表示）
+    const checkInner = multi && !done
+      ? (c > 0 ? `<span class="in small" style="color:${h.color}">${label}</span>`
+               : `<span class="small">${isQty(h) ? '+' + num(stepOf(h)) : label}</span>`) : '✓';
+    const ring = multi && !done && c > 0
       ? `background:conic-gradient(${h.color} ${c / h.target * 360}deg, ${h.color}26 0)` : '';
     card.innerHTML = `
       <div class="row">
@@ -297,10 +324,12 @@ function render() {
 function tapToday(h) {
   const k = keyOf(today());
   const c = cnt(h, k);
-  const next = c >= h.target ? 0 : c + 1;
+  const next = isQty(h) ? round2(c + stepOf(h)) : (c >= h.target ? 0 : c + 1);
   setCount(h, k, next);
   save(); render();
-  if (next === h.target) toast(`${h.emoji} 達成！`);
+  const undo = () => { setCount(h, k, c); save(); render(); };
+  if (c < h.target && next >= h.target) toast(`${h.emoji} 達成！`, undo);
+  else if (isQty(h)) toast(`+${num(stepOf(h))}${unitOf(h)}（今日 ${num(next)}${unitOf(h)}）`, undo);
 }
 function setCount(h, k, n) { if (n > 0) h.log[k] = n; else delete h.log[k]; }
 
@@ -309,8 +338,8 @@ let editing = null, draft = null;
 function openEdit(id) {
   const h = state.habits.find(x => x.id === id);
   editing = h ? h.id : null;
-  draft = h ? { name: h.name, desc: h.desc || '', emoji: h.emoji, color: h.color, target: h.target }
-            : { name: '', desc: '', emoji: EMOJIS[0], color: COLORS[state.habits.length % COLORS.length], target: 1 };
+  draft = h ? { name: h.name, desc: h.desc || '', emoji: h.emoji, color: h.color, target: h.target, unit: unitOf(h), step: stepOf(h) }
+            : { name: '', desc: '', emoji: EMOJIS[0], color: COLORS[state.habits.length % COLORS.length], target: 1, unit: '回', step: 1 };
   $('#editTitle').textContent = h ? '習慣を編集' : '新しい習慣';
   $('#editExtra').hidden = !h;
   $('#fName').value = draft.name; $('#fDesc').value = draft.desc; $('#fEmoji').value = '';
@@ -321,7 +350,13 @@ function openEdit(id) {
 function syncEdit() {
   $('#emojiChips').innerHTML = EMOJIS.map(e => `<button class="chip-e ${e === draft.emoji ? 'on' : ''}" data-e="${e}">${e}</button>`).join('');
   $('#colorChips').innerHTML = COLORS.map(c => `<button class="chip-c ${c === draft.color ? 'on' : ''}" data-c="${c}" style="background:${c}" aria-label="色"></button>`).join('');
-  $('#tVal').textContent = draft.target;
+  $('#tVal').textContent = num(draft.target) + draft.unit;
+  document.querySelectorAll('#segUnit button').forEach(b => b.classList.toggle('on', b.dataset.u === draft.unit));
+  $('#stepBox').hidden = draft.unit === '回';
+  $('#segStep').innerHTML = UNITS[draft.unit].steps.map(v => `<button data-s="${v}" class="${v === draft.step ? 'on' : ''}">+${num(v)}${draft.unit}</button>`).join('');
+  $('#tHint').textContent = draft.unit === '回'
+    ? '2回以上にすると、チェックボタンを押すたびに1回ずつ加算されます。'
+    : `チェックボタンを押すたびに${num(draft.step)}${draft.unit}ずつ加算されます。過去の日の記録は、詳細画面で日付をタップすると数値で入力できます。目標の数字をタップすると直接入力できます。`;
   $('#pvEmoji').textContent = draft.emoji; $('#pvEmoji').style.background = draft.color + '26';
   $('#pvName').textContent = draft.name || '名前'; $('#pvDesc').textContent = draft.desc;
 }
@@ -330,16 +365,35 @@ $('#colorChips').addEventListener('click', e => { const b = e.target.closest('[d
 $('#fName').addEventListener('input', e => { draft.name = e.target.value; syncEdit(); });
 $('#fDesc').addEventListener('input', e => { draft.desc = e.target.value; syncEdit(); });
 $('#fEmoji').addEventListener('input', e => { const v = [...e.target.value.trim()].slice(0, 2).join(''); if (v) { draft.emoji = v; syncEdit(); } });
-$('#tMinus').addEventListener('click', () => { draft.target = Math.max(1, draft.target - 1); syncEdit(); });
-$('#tPlus').addEventListener('click', () => { draft.target = Math.min(99, draft.target + 1); syncEdit(); });
+$('#tMinus').addEventListener('click', () => { const t = UNITS[draft.unit].tstep; draft.target = Math.max(t, round2(draft.target - t)); syncEdit(); });
+$('#tPlus').addEventListener('click', () => { draft.target = Math.min(9999, round2(draft.target + UNITS[draft.unit].tstep)); syncEdit(); });
+$('#tVal').addEventListener('click', () => {
+  const v = prompt(`1日の目標（${draft.unit}）`, num(draft.target)); if (v === null) return;
+  const n = parseFloat(v.replace(/[^\d.]/g, ''));
+  if (n > 0) { draft.target = round2(n); syncEdit(); }
+});
+$('#segUnit').addEventListener('click', e => {
+  const b = e.target.closest('[data-u]'); if (!b || b.dataset.u === draft.unit) return;
+  const u = b.dataset.u;
+  if (draft.unit === '分' && u === '時間') draft.target = round2(draft.target / 60);
+  else if (draft.unit === '時間' && u === '分') draft.target = round2(draft.target * 60);
+  else draft.target = UNITS[u].target;
+  if (!(draft.target > 0)) draft.target = UNITS[u].target;
+  draft.unit = u; draft.step = UNITS[u].step; syncEdit();
+});
+$('#segStep').addEventListener('click', e => { const b = e.target.closest('[data-s]'); if (b) { draft.step = +b.dataset.s; syncEdit(); } });
 $('#btnSave').addEventListener('click', () => {
   const name = draft.name.trim();
   if (!name) { toast('名前を入力してください'); $('#fName').focus(); return; }
   if (editing) {
-    Object.assign(state.habits.find(x => x.id === editing), { name, desc: draft.desc.trim(), emoji: draft.emoji, color: draft.color, target: draft.target });
+    const h = state.habits.find(x => x.id === editing);
+    // 分⇔時間の切り替えは過去の記録も換算する
+    const f = unitOf(h) === '分' && draft.unit === '時間' ? 1 / 60 : unitOf(h) === '時間' && draft.unit === '分' ? 60 : 1;
+    if (f !== 1) for (const k in h.log) h.log[k] = round2(h.log[k] * f);
+    Object.assign(h, { name, desc: draft.desc.trim(), emoji: draft.emoji, color: draft.color, target: draft.target, unit: draft.unit, step: draft.step });
   } else {
     state.habits.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, desc: draft.desc.trim(),
-      emoji: draft.emoji, color: draft.color, target: draft.target, createdAt: keyOf(today()), log: {} });
+      emoji: draft.emoji, color: draft.color, target: draft.target, unit: draft.unit, step: draft.step, createdAt: keyOf(today()), log: {} });
   }
   save(); render(); $('#dlgEdit').close();
   if (editing && $('#dlgDetail').open) renderDetail();
@@ -390,14 +444,20 @@ function renderDetail() {
     const future = dt > t;
     const r = Math.min(1, c / h.target);
     const style = c ? `background:color-mix(in srgb, ${h.color} ${Math.round(35 + 65 * r)}%, #22262f);color:${r >= 1 ? '#0b0d10' : 'inherit'}` : '';
-    html += `<button data-k="${k}" class="${k === keyOf(t) ? 'today' : ''}" ${future ? 'disabled' : ''} style="${style}">${d}${h.target > 1 && c ? `<span class="n">${c}</span>` : ''}</button>`;
+    html += `<button data-k="${k}" class="${k === keyOf(t) ? 'today' : ''}" ${future ? 'disabled' : ''} style="${style}">${d}${(isQty(h) || h.target > 1) && c ? `<span class="n">${num(c)}</span>` : ''}</button>`;
   }
   $('#dCal').innerHTML = html;
 }
 $('#dCal').addEventListener('click', e => {
   const b = e.target.closest('button[data-k]'); if (!b) return;
   const h = state.habits.find(x => x.id === detailId);
-  setCount(h, b.dataset.k, (cnt(h, b.dataset.k) + 1) % (h.target + 1));
+  const k = b.dataset.k;
+  if (isQty(h)) {
+    const [, m, d] = k.split('-').map(Number);
+    const v = prompt(`${m}月${d}日の記録（${unitOf(h)}）`, num(cnt(h, k))); if (v === null) return;
+    const n = parseFloat(v.replace(/[^\d.]/g, ''));
+    setCount(h, k, n > 0 ? round2(n) : 0);
+  } else setCount(h, k, (cnt(h, k) + 1) % (h.target + 1));
   save(); renderDetail(); render();
 });
 $('#mPrev').addEventListener('click', () => { month = new Date(month.getFullYear(), month.getMonth() - 1, 1); renderDetail(); });
@@ -451,7 +511,14 @@ function openDlg(sel) {
 }
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 let toastTimer;
-function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 1600); }
+function toast(m, undo) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(m)}</span>` + (undo ? '<button class="undo">取り消す</button>' : '');
+  t.classList.toggle('has-undo', !!undo);
+  if (undo) t.querySelector('.undo').onclick = () => { undo(); hide(); toast('取り消しました'); };
+  const hide = () => t.classList.remove('show', 'has-undo');
+  t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(hide, undo ? 3000 : 1600);
+}
 
 let lastDay = keyOf(today());
 document.addEventListener('visibilitychange', () => { if (!document.hidden && keyOf(today()) !== lastDay) { lastDay = keyOf(today()); render(); } });

@@ -24,7 +24,7 @@
   body { padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     -webkit-user-select: none; user-select: none; overscroll-behavior-y: none; }
   button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
-  input { font: inherit; color: var(--text); }
+  input { font: inherit; color: var(--text); -webkit-user-select: text; user-select: text; }
 
   .top { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between;
     padding: calc(env(safe-area-inset-top) + 14px) 18px 10px; background: var(--bg); }
@@ -383,6 +383,7 @@ $('#segUnit').addEventListener('click', e => {
 });
 $('#segStep').addEventListener('click', e => { const b = e.target.closest('[data-s]'); if (b) { draft.step = +b.dataset.s; syncEdit(); } });
 $('#btnSave').addEventListener('click', () => {
+  draft.name = $('#fName').value; draft.desc = $('#fDesc').value;
   const name = draft.name.trim();
   if (!name) { toast('名前を入力してください'); $('#fName').focus(); return; }
   if (editing) {
